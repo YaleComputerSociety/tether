@@ -1,4 +1,4 @@
-import { afterAll, expect, spyOn, test } from 'bun:test';
+import { afterAll, expect, setSystemTime, spyOn, test } from 'bun:test';
 import { generateKeyPairSync } from 'node:crypto';
 import { createTether } from '../src/server.ts';
 import { verifyAssertion } from '../sdk/assertion.ts';
@@ -129,6 +129,16 @@ test("one app cannot use another app's token", async () => {
   const { token } = await connectYalies();
 
   expect((await read('coursetable/friends', token, 'other')).status).toBe(401);
+});
+
+test('a token keeps working until it is revoked', async () => {
+  const { token } = await connectYalies();
+  setSystemTime(new Date(Date.now() + 2 * 365 * 24 * 60 * 60 * 1000));
+  try {
+    expect((await read('coursetable/friends', token)).status).toBe(200);
+  } finally {
+    setSystemTime();
+  }
 });
 
 test('removing an app stops its token working', async () => {

@@ -1,0 +1,19 @@
+{
+  "name": "tether",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/server.ts",
+    "demo": "bun examples/demo.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "keygen": "bun scripts/keygen.ts",
+    "format": "prettier --write .",
+    "check": "prettier --check . && tsc --noEmit && bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "prettier": "3",
+    "typescript": "^7.1.2"
+  }
+}

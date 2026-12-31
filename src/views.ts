@@ -127,7 +127,6 @@ export function permissions(user: Account, fields?: Record<string, string>) {
         All services you select can exchange data with each other. You can
         always come back to this page to adjust permissions.
       </p>
-      ${user.legacy ? html`<p>Your previous connections are paused. Review and save your choices to start sharing between products.</p>` : ''}
       ${
         user.products.length
           ? html`<form

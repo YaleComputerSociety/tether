@@ -8,6 +8,7 @@
     "start:prod": "NODE_ENV=production bun dist/server.js",
     "demo": "bun examples/demo.ts",
     "test": "bun test",
+    "test:browser": "bun test/browser.ts",
     "typecheck": "tsc --noEmit",
     "keygen": "bun scripts/keygen.ts",
     "format": "prettier --write .",
@@ -15,6 +16,7 @@
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
+    "playwright": "^1.66.1",
     "prettier": "3",
     "typescript": "^7.1.2"
   }

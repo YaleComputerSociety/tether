@@ -3,7 +3,6 @@ export interface Endpoint {
   user: boolean;
   description: string;
   params?: string[];
-  ttl?: number;
 }
 
 export interface App {
@@ -38,20 +37,17 @@ export const endpoints: Registry['endpoints'] = {
   },
   'coursetable/friends': {
     path: '/api/tether/friends',
-    ttl: 900,
     user: true,
     description: 'Friends',
   },
   'coursetable/worksheet': {
     path: '/api/tether/worksheet',
-    ttl: 300,
     user: true,
     description: 'Main worksheet, unless private',
     params: ['season'],
   },
   'coursetable/wishlist': {
     path: '/api/tether/wishlist',
-    ttl: 300,
     user: true,
     description: 'Wishlist',
   },

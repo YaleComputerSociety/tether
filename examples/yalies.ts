@@ -5,6 +5,7 @@ import { html, page } from '../src/html.ts';
 export function yalies(
   client: ReturnType<typeof createClient>,
   student: string,
+  tetherUrl: string,
 ) {
   let cursor = 0;
   let token: string | undefined;
@@ -17,9 +18,7 @@ export function yalies(
       if (result.netId === student) token = result.token;
       cursor = delivery.id;
     }
-    const manage = html`<a href="http://localhost:4000/"
-      >Manage connections</a
-    >`;
+    const manage = html`<a href="${tetherUrl}/">Manage connections</a>`;
     if (token) {
       try {
         const { friends } = await client.get<{

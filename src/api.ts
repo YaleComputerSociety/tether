@@ -1,9 +1,9 @@
 import type { KeyObject } from 'node:crypto';
 import { signAssertion } from '../sdk/assertion.ts';
 import { hashSecret, type Grants } from './grants.ts';
-import type { Cache } from './cache.ts';
 import { allowed, type Registry } from './registry.ts';
 
+// Counted per instance, as a guard against runaway clients rather than an exact quota.
 export function rateLimit(limit: number) {
   let minute = 0;
   const counts = new Map<string, number>();
@@ -20,7 +20,6 @@ export function rateLimit(limit: number) {
 }
 
 export interface ApiOptions {
-  cache: Cache;
   registry: Registry;
   grants: Grants;
   signingKey: KeyObject;
@@ -31,7 +30,7 @@ const json = (body: unknown, status = 200) =>
 
 const error = (code: string, status: number) => json({ error: code }, status);
 
-export function createApi({ registry, grants, signingKey, cache }: ApiOptions) {
+export function createApi({ registry, grants, signingKey }: ApiOptions) {
   const underLimit = rateLimit(120);
 
   function authenticate(req: Request) {
@@ -50,7 +49,7 @@ export function createApi({ registry, grants, signingKey, cache }: ApiOptions) {
       code?: unknown;
     } | null;
     if (typeof body?.code !== 'string') return error('INVALID_REQUEST', 400);
-    const grant = grants.redeem(appId, body.code);
+    const grant = await grants.redeem(appId, body.code);
     if (!grant) return error('INVALID_CODE', 400);
     const { token, netId, scopes } = grant;
     return json({ token, netId, scope: scopes.join(' ') });
@@ -63,14 +62,10 @@ export function createApi({ registry, grants, signingKey, cache }: ApiOptions) {
     if (!endpoint) return error('NOT_FOUND', 404);
     if (!allowed(registry, appId, name)) return error('FORBIDDEN', 403);
 
-    let netId: string | undefined;
-    if (endpoint.user) {
-      const userToken = req.headers.get('tether-user-token');
-      const grant = userToken ? grants.find(appId, userToken) : null;
-      if (!grant) return error('INVALID_USER_TOKEN', 401);
-      if (!grant.scopes.includes(name)) return error('FORBIDDEN', 403);
-      netId = grant.netId;
-    }
+    const userToken = req.headers.get('tether-user-token') ?? '';
+    const grant = endpoint.user ? await grants.find(appId, userToken) : null;
+    if (endpoint.user && !grant) return error('INVALID_USER_TOKEN', 401);
+    if (grant && !grant.scopes.includes(name)) return error('FORBIDDEN', 403);
 
     const query = new URLSearchParams();
     for (const param of endpoint.params ?? []) {
@@ -85,12 +80,12 @@ export function createApi({ registry, grants, signingKey, cache }: ApiOptions) {
     }
     const path = query.size ? `${endpoint.path}?${query}` : endpoint.path;
     const provider = name.split('/')[0]!;
-    const load = async () => {
+    try {
       const assertion = signAssertion(signingKey, {
         aud: provider,
         app: appId,
         path,
-        sub: netId,
+        sub: grant?.netId,
       });
       const upstream = await fetch(
         new URL(path, registry.providers[provider]),
@@ -101,44 +96,21 @@ export function createApi({ registry, grants, signingKey, cache }: ApiOptions) {
         },
       );
       if (!upstream.ok && ![400, 404].includes(upstream.status)) throw Error();
-      const control = upstream.headers.get('cache-control') ?? '';
-      let ttl = endpoint.ttl ?? 0;
-      if (
-        /no-store|private|no-cache/i.test(control) ||
-        upstream.headers.has('set-cookie') ||
-        upstream.headers.has('vary')
-      )
-        ttl = 0;
-      for (const match of control.matchAll(/(?:s-)?max-age\s*=\s*"?(\d+)/gi))
-        ttl = Math.min(
-          ttl,
-          Number(match[1]) - Number(upstream.headers.get('age') ?? 0),
-        );
-      const expires = upstream.headers.get('expires');
-      if (expires)
-        ttl = Math.min(ttl, (Date.parse(expires) - Date.now()) / 1000);
-      return { status: upstream.status, body: await upstream.json(), ttl };
-    };
-    const access = netId ? cache.watch(appId, netId, name) : null;
-    try {
-      const result = endpoint.ttl
-        ? await cache.read(appId, netId, name, path, load)
-        : await load();
-      const active = netId
-        ? grants.find(appId, req.headers.get('tether-user-token')!)
-        : null;
-      if (
-        !allowed(registry, appId, name) ||
-        (netId &&
-          (!active || access?.revoked() || !active.scopes.includes(name)))
-      )
-        return error('FORBIDDEN', 403);
-      return json(result.body, result.status);
+      const body = await upstream.json();
+      // Do not deliver data the student stopped sharing while it was being fetched,
+      // even if they have since turned it back on.
+      if (grant) {
+        const now = await grants.find(appId, userToken);
+        if (
+          !now?.scopes.includes(name) ||
+          now.granted[name] !== grant.granted[name]
+        )
+          return error('FORBIDDEN', 403);
+      }
+      return json(body, upstream.status);
     } catch {
       console.error('Provider request failed', provider);
       return error('UPSTREAM_ERROR', 502);
-    } finally {
-      access?.close();
     }
   }
 
@@ -157,10 +129,10 @@ export function createApi({ registry, grants, signingKey, cache }: ApiOptions) {
         body.after < 0
       )
         return error('INVALID_REQUEST', 400);
-      return json(grants.deliveries(appId, body.after));
+      return json(await grants.deliveries(appId, body.after));
     }
     if (req.method === 'POST' && url.pathname === '/connection') {
-      const active = grants.find(
+      const active = await grants.find(
         appId,
         req.headers.get('tether-user-token') ?? '',
       );

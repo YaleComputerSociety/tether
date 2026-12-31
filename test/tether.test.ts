@@ -1,3 +1,4 @@
+import { temporaryDatabase } from './postgres.ts';
 import { identity } from '../examples/identity.ts';
 import { createClient } from '../sdk/client.ts';
 import { random } from '../src/grants.ts';
@@ -20,8 +21,7 @@ const clientSecret = random();
 let user = 'abc123';
 const mock = identity(TETHER, clientSecret, () => user);
 let calls = 0,
-  status = 200,
-  control = '';
+  status = 200;
 let wait: Promise<void> | undefined;
 const fake = Bun.serve({
   port: 0,
@@ -47,13 +47,13 @@ const fake = Bun.serve({
         last_name: 'Chen',
         other: 'private',
       });
-    return Response.json(claims, {
-      status: claims ? status : 401,
-      headers: { 'cache-control': control },
-    });
+    return Response.json(claims, { status: claims ? status : 401 });
   },
 });
-afterAll(() => fake.stop(true));
+afterAll(async () => {
+  fake.stop(true);
+  await close();
+});
 
 function testApp(name: string) {
   return {
@@ -68,14 +68,14 @@ function testApp(name: string) {
   };
 }
 
-const tether = createTether({
+const { fetch: tether, close } = await createTether({
   publicUrl: TETHER,
   yaliesUrl: fake.url.origin,
   clientSecret,
   signingKey: privateKey
     .export({ format: 'der', type: 'pkcs8' })
     .toString('base64'),
-  dbPath: ':memory:',
+  databaseUrl: await temporaryDatabase(),
   registry: {
     providers: {
       coursetable: fake.url.origin,
@@ -92,19 +92,16 @@ const tether = createTether({
         path: '/yalies/profile',
         user: true,
         description: 'Profile',
-        ttl: 900,
       },
       'yaleclubs/following': {
         path: '/yaleclubs/following',
         user: true,
         description: 'Followed clubs',
-        ttl: 900,
       },
       'coursetable/public': {
         user: false,
         path: '/public',
         description: 'Public',
-        ttl: 300,
       },
     },
     apps: {
@@ -424,26 +421,19 @@ test('same universal editor, atomic validation, stale tabs and saved defaults', 
     (await me(cookie)).products.find((p) => p.id === 'yalies')?.enabled,
   ).toBeFalse();
 });
-test('cache isolates subjects, canonicalizes queries and deduplicates concurrent reads', async () => {
-  const { token } = await connectYalies('cache123');
+test('reads are isolated by student, canonicalize queries and are never reused', async () => {
+  const { token } = await connectYalies('fresh123');
   const start = calls;
-  await Promise.all([
-    read(friends, token),
-    read(friends + '?ignored=1', token),
-  ]);
+  const res = await read(friends + '?ignored=1', token);
+  expect(await res.json()).toMatchObject({ path: '/api/tether/friends' });
   await read(friends, token);
-  expect(calls - start).toBe(1);
-  await read(sheet + '?season=202601', token);
-  await read(sheet + '?season=202602', token);
-  expect(calls - start).toBe(3);
+  expect(calls - start).toBe(2);
   expect((await read(sheet + '?season=bad', token)).status).toBe(400);
-  user = 'xyz456';
-  const other = await connectYalies();
-  user = 'abc123';
+  expect(calls - start).toBe(2);
+  const other = await connectYalies('xyz456');
   expect(await (await read(friends, other.token)).json()).toMatchObject({
     sub: 'xyz456',
   });
-  expect(calls - start).toBe(4);
 });
 test('a token keeps working until it is revoked', async () => {
   const { token } = await connectYalies('years12');
@@ -454,7 +444,7 @@ test('a token keeps working until it is revoked', async () => {
     setSystemTime();
   }
 });
-test('provider failures are never cached', async () => {
+test('a provider failure does not affect the next read', async () => {
   const { token } = await connectYalies('fail123');
   status = 500;
   try {
@@ -464,7 +454,7 @@ test('provider failures are never cached', async () => {
   }
   expect((await read(friends, token)).status).toBe(200);
 });
-test('revoking and restoring a scope cancels only its in-flight reads and cached responses', async () => {
+test('revoking and restoring a scope cancels only its in-flight reads', async () => {
   const { cookie, token } = await connectYalies('race123');
   const worksheet = sheet + '?season=202601';
   const start = calls;
@@ -483,12 +473,9 @@ test('revoking and restoring a scope cancels only its in-flight reads and cached
   }
   expect((await revoked).status).toBe(403);
   expect((await retained).status).toBe(200);
-  expect((await read(worksheet, token)).status).toBe(200);
-  expect(calls - start).toBe(2);
   expect((await read(friends, token)).status).toBe(200);
-  expect(calls - start).toBe(3);
 });
-test('automatic SDK delivery, all six directions, background reads, cache invalidation and two-way disable', async () => {
+test('automatic SDK delivery, all six directions, background reads and two-way disable', async () => {
   user = 'tri123';
   const cookie = await signIn();
   const server = Bun.serve({ port: 0, hostname: 'localhost', fetch: tether });
@@ -599,20 +586,7 @@ test('public service data requires only app authorization and stays isolated by 
   expect(await (await service('coursetable')).json()).toMatchObject({
     app: 'coursetable',
   });
-  expect(calls - start).toBe(2);
-});
-test('provider privacy controls disable retention', async () => {
-  const { token } = await connectYalies('priv123');
-  const start = calls;
-  try {
-    for (control of ['private', 'no-store', 'max-age=0']) {
-      await read(friends, token);
-      await read(friends, token);
-    }
-  } finally {
-    control = '';
-  }
-  expect(calls - start).toBe(6);
+  expect(calls - start).toBe(3);
 });
 test('legacy callback returns only selected requested scopes from the universal save', async () => {
   user = 'part123';
@@ -652,4 +626,17 @@ test('account header uses the current session, even with sharing disabled', asyn
   expect(
     (await me(cookie)).products.find((p) => p.id === 'yalies')?.enabled,
   ).toBeFalse();
+});
+test('two saves from the same page cannot both win', async () => {
+  user = 'tabs123';
+  const cookie = await signIn();
+  user = 'abc123';
+  const { revision } = await me(cookie);
+  const results = await Promise.all(
+    [change(friends), change(sheet)].map((c) => mutate(cookie, c, revision)),
+  );
+  expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+});
+test('health reports the database, not just the process', async () => {
+  expect(await (await send('/health')).json()).toEqual({ ok: true });
 });

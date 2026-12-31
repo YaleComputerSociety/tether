@@ -1,15 +1,16 @@
 import { createPrivateKey } from 'node:crypto';
 import { accountHeader } from './account.ts';
 import { createApi } from './api.ts';
-import { openDatabase, openGrants, hashSecret } from './grants.ts';
-import { endpoints, type Registry } from './registry.ts';
+import { openGrants, hashSecret } from './grants.ts';
+import type { Registry } from './registry.ts';
 import { createWeb } from './web.ts';
 import { auth, type AuthOptions } from './auth.ts';
-import { createCache } from './cache.ts';
+import * as config from './config.ts';
+import { openDatabase } from './database.ts';
 
 export interface TetherOptions extends AuthOptions {
   signingKey: string;
-  dbPath: string;
+  databaseUrl: string;
   yalemojiApiKey?: string;
   registry: Registry;
 }
@@ -28,9 +29,9 @@ function origin(value: string, production: boolean) {
     throw Error('Expected an exact HTTPS origin or local development URL');
   return value;
 }
-export function createTether(options: TetherOptions) {
+export async function createTether(options: TetherOptions) {
   const production = process.env.NODE_ENV === 'production';
-  const { registry, clientSecret, dbPath, sessionSeconds = 3600 } = options;
+  const { registry, clientSecret, sessionSeconds = 3600 } = options;
   for (const value of [
     options.publicUrl,
     options.yaliesUrl,
@@ -43,10 +44,9 @@ export function createTether(options: TetherOptions) {
     clientSecret === options.signingKey ||
     !Number.isInteger(sessionSeconds) ||
     sessionSeconds < 1 ||
-    sessionSeconds > 2592000 ||
-    (production && dbPath === ':memory:')
+    sessionSeconds > 2592000
   )
-    throw Error('Invalid session, storage or secret configuration');
+    throw Error('Invalid session or secret configuration');
   const keys = new Set([
     hashSecret(clientSecret),
     hashSecret(options.signingKey),
@@ -84,29 +84,33 @@ export function createTether(options: TetherOptions) {
   });
   if (signingKey.asymmetricKeyType !== 'ed25519')
     throw Error('Expected Ed25519');
-  const db = openDatabase(dbPath);
-  const cache = createCache();
-  const grants = openGrants(db, registry, cache.invalidate);
-  const api = createApi({ registry, grants, signingKey, cache });
+  const sql = await openDatabase(options.databaseUrl);
+  const grants = openGrants(sql, registry);
+  const api = createApi({ registry, grants, signingKey });
   const web = createWeb(
     options,
-    auth(db, options),
+    auth(sql, options),
     grants,
     accountHeader(options.yaliesUrl, signingKey, options.yalemojiApiKey),
   );
-  return async (req: Request) => {
+  const handle = async (req: Request) => {
     const url = new URL(req.url);
     let res: Response;
     try {
-      if (url.pathname === '/healthz') res = Response.json({ ok: true });
-      else if (
+      if (url.pathname === '/health') {
+        await sql`SELECT 1`;
+        // Cloud Run names each release. Deploys use it to confirm which one answered.
+        res = Response.json({ ok: true, revision: process.env.K_REVISION });
+      } else if (
         ['/token', '/connection', '/connections'].includes(url.pathname) ||
         url.pathname.startsWith('/v1/')
       )
         res = await api(req, url);
       else res = await web(req, url);
-    } catch {
-      console.error('Request failed');
+    } catch (error) {
+      // Messages can quote values, so log only the kind of failure.
+      const { name, code } = error as Error & { code?: string };
+      console.error('Request failed', name, code ?? '');
       res = Response.json({ error: 'INTERNAL_ERROR' }, { status: 500 });
     }
     res.headers.set('cache-control', 'private, no-store');
@@ -119,6 +123,7 @@ export function createTether(options: TetherOptions) {
     );
     return res;
   };
+  return { fetch: handle, close: () => sql.close() };
 }
 if (import.meta.main) {
   function env(name: string) {
@@ -126,46 +131,24 @@ if (import.meta.main) {
     if (!value) throw Error('Missing ' + name);
     return value;
   }
-  const port = Number(env('PORT'));
-  if (!Number.isInteger(port) || port < 1 || port > 65535)
-    throw Error('Invalid PORT');
-  const yaliesUrl = env('YALIES_API_URL');
-  const enabled = (process.env.COURSETABLE_SCOPES ?? '')
-    .split(/\s+/)
-    .filter(Boolean);
-  if (
-    enabled.some(
-      (scope) =>
-        !Object.hasOwn(endpoints, scope) || !scope.startsWith('coursetable/'),
-    ) ||
-    new Set(enabled).size !== enabled.length
-  )
-    throw Error('Invalid COURSETABLE_SCOPES');
-  const tether = createTether({
-    publicUrl: env('PUBLIC_URL'),
-    yaliesUrl,
+  const tether = await createTether({
+    ...config,
+    databaseUrl: env('DATABASE_URL'),
     clientSecret: env('YALIES_TETHER_CLIENT_SECRET'),
-    yalemojiApiKey: process.env.YALEMOJI_API_KEY,
-    sessionSeconds: Number(process.env.SESSION_SECONDS ?? 3600),
     signingKey: env('SIGNING_KEY'),
-    dbPath: env('DB_PATH'),
-    registry: {
-      providers: { coursetable: env('COURSETABLE_URL') },
-      endpoints,
-      apps: {
-        yalies: {
-          name: 'Yalies',
-          keyHash: env('YALIES_API_KEY_HASH'),
-          endpoints: enabled,
-        },
-      },
-    },
+    yalemojiApiKey: process.env.YALEMOJI_API_KEY,
   });
-  Bun.serve({
-    port,
+  const server = Bun.serve({
+    port: Number(process.env.PORT ?? 4000),
     development: false,
     maxRequestBodySize: 16384,
-    fetch: tether,
+    fetch: tether.fetch,
   });
-  console.log('Tether listening on port', port);
+  console.log('Tether listening on port', server.port);
+  // Cloud Run sends this before stopping an instance. Finish open requests first.
+  process.on('SIGTERM', async () => {
+    await server.stop();
+    await tether.close();
+    process.exit(0);
+  });
 }

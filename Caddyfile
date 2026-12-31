@@ -1,4 +1,0 @@
-tether.yalies.io {
-    # Keep access logs off. Callback query strings contain one-time credentials.
-    reverse_proxy 127.0.0.1:4000
-}

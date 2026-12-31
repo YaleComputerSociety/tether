@@ -255,7 +255,11 @@ a {
   color: var(--accent);
   text-underline-offset: 3px;
 }
+/* Shared by the save button and the success page link. */
 .primary {
+  width: 100%;
+  text-align: center;
+  text-decoration: none;
   background: var(--accent);
   color: white;
   font-size: 14px;
@@ -289,6 +293,13 @@ main:has(.done) {
 .again {
   font-size: 14px;
 }
+.back {
+  width: 20rem;
+  max-width: 100%;
+  margin-top: 3rem;
+  padding: 0.9rem 1rem;
+  font-size: 16px;
+}
 .actions {
   margin-top: 1rem;
 }
@@ -314,8 +325,5 @@ p:empty {
   }
   #fullname {
     font-size: 12px;
-  }
-  .primary {
-    width: 100%;
   }
 }

@@ -270,6 +270,23 @@ test('removing an app stops its token working', async () => {
   expect((await read('coursetable/friends', token)).status).toBe(401);
 });
 
+test('one busy student is limited without affecting others or the app', async () => {
+  const busy = await connectYalies('busy123');
+  const other = await connectYalies('calm123');
+  // Limits reset each minute, so hold the clock still.
+  setSystemTime(new Date());
+  try {
+    const request = async (token: string) =>
+      (await read('coursetable/friends', token)).status;
+    for (let i = 0; i < 60; i++) expect(await request(busy.token)).toBe(200);
+    // Enough refused requests to exhaust the app's limit if they counted towards it.
+    for (let i = 0; i < 3000; i++) expect(await request(busy.token)).toBe(429);
+    expect(await request(other.token)).toBe(200);
+  } finally {
+    setSystemTime();
+  }
+});
+
 test('a code only works once, for the app it was made for', async () => {
   const { code } = await allowYalies();
 
@@ -385,7 +402,7 @@ test('same universal editor, atomic validation, stale tabs and saved defaults', 
     '/authorize?' + new URLSearchParams(consentForm),
   ]) {
     const page = await (await send(path, headers(cookie))).text();
-    expect(page).toContain('Enhance your experience by connecting products');
+    expect(page).toContain('Discover more with connections');
     expect(page).toContain('Connect all');
     expect(page).not.toContain('Save connections');
     expect(page.match(/All eligible permissions/g)).toHaveLength(6);

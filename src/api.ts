@@ -31,7 +31,8 @@ const json = (body: unknown, status = 200) =>
 const error = (code: string, status: number) => json({ error: code }, status);
 
 export function createApi({ registry, grants, signingKey }: ApiOptions) {
-  const underLimit = rateLimit(120);
+  const underAppLimit = rateLimit(3000);
+  const underUserLimit = rateLimit(60);
 
   function authenticate(req: Request) {
     const key = /^Bearer (.+)$/.exec(
@@ -117,7 +118,11 @@ export function createApi({ registry, grants, signingKey }: ApiOptions) {
   return async function api(req: Request, url: URL): Promise<Response> {
     const appId = authenticate(req);
     if (!appId) return error('INVALID_API_KEY', 401);
-    if (!underLimit(appId)) return error('RATE_LIMITED', 429);
+    // Checked first, so one busy student does not use up the allowance the app shares.
+    const userToken = req.headers.get('tether-user-token');
+    if (userToken && !underUserLimit(appId + ':' + hashSecret(userToken)))
+      return error('RATE_LIMITED', 429);
+    if (!underAppLimit(appId)) return error('RATE_LIMITED', 429);
     if (req.method === 'POST' && url.pathname === '/connections') {
       const body = (await req.json().catch(() => null)) as {
         after: number;

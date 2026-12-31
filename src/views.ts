@@ -1,4 +1,5 @@
 import { html, type Html } from './html.ts';
+import { products } from './registry.ts';
 import type { Account } from './web.ts';
 
 // Mirrors the identity banner in the Yalies profile menu.
@@ -116,16 +117,17 @@ export const connected = (user: Account) =>
         <path d="M17 29l8 8 15-17" />
       </svg>
       <a class="again" href="/grants">Edit connections</a>
+      <a class="primary back" href="${products.yalies!.url}">Back to Yalies</a>
       <p role="status"></p>`,
     200,
     user,
   );
 export function permissions(user: Account, fields?: Record<string, string>) {
   return screen(
-    'Enhance your experience by connecting products',
+    'Discover more with connections',
     html` <p class="intro">
-        All services you select can exchange data with each other. You can
-        always come back to this page to adjust permissions.
+        Services you select can request data from each other. You can always
+        come back to this page to adjust permissions.
       </p>
       ${
         user.products.length

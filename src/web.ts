@@ -5,15 +5,15 @@ import { html, redirect } from './html.ts';
 import { catalog, type Registry } from './registry.ts';
 import { connected, screen, permissions } from './views.ts';
 
-function model(
+async function model(
   registry: Registry,
   grants: Grants,
   netId: string,
   csrf: string,
 ) {
-  const { selections, version, legacy } = grants.preferences(netId);
+  const { selections, version } = await grants.preferences(netId);
   const { items, routes } = catalog(registry);
-  const first = !version && !legacy;
+  const first = !version;
   const products = items.map((item) => {
     const saved = selections.find((p) => p.id === item.id);
     return {
@@ -28,14 +28,12 @@ function model(
   return {
     netId,
     first,
-    legacy,
+    version,
     products,
-    revision: hashSecret(
-      JSON.stringify([csrf, version, legacy, items, routes]),
-    ),
+    revision: hashSecret(JSON.stringify([csrf, version, items, routes])),
   };
 }
-export type Account = ReturnType<typeof model>;
+export type Account = Awaited<ReturnType<typeof model>>;
 const fail = (message: string, status = 400) =>
   screen(
     'Unable to continue',
@@ -113,7 +111,7 @@ export function createWeb(
     ].includes(path);
     const api = path.startsWith('/api/');
     if (!browser && !api) return fail('Page not found.', 404);
-    const session = sessions.session(req);
+    const session = await sessions.session(req);
     if (!session)
       return get && browser
         ? sessions.start(path + url.search)
@@ -141,7 +139,7 @@ export function createWeb(
       );
     const account = () => model(registry, grants, netId, csrf);
     if (get) {
-      const data = account();
+      const data = await account();
       if (path === '/api/me') return Response.json(data);
       if (api) return error('NOT_FOUND', 404);
       if (path === '/authorize' && url.search) {
@@ -150,7 +148,7 @@ export function createWeb(
         return permissions(data, fields);
       }
       if (path === '/connected')
-        return data.first || data.legacy ? redirect('/') : connected(data);
+        return data.first ? redirect('/') : connected(data);
       return permissions(data);
     }
     // A no-referrer native form can send Origin: null. Require same-origin fetch metadata and the session-bound revision.
@@ -164,11 +162,11 @@ export function createWeb(
     )
       return api ? error('FORBIDDEN', 403) : fail('Invalid request.');
     const raw = await req.text();
-    if (!sessions.session(req))
+    if (!(await sessions.session(req)))
       return api
         ? error('SESSION_EXPIRED', 401)
         : fail('Your session expired.', 401);
-    const data = account();
+    const data = await account();
     if (path === '/authorize') {
       const p = new URLSearchParams(raw);
       if (p.get('revision') !== data.revision)
@@ -182,15 +180,21 @@ export function createWeb(
           ? ['all']
           : p.getAll('endpoint').filter((s) => s.startsWith(id + '/')),
       }));
-      if (!grants.update(netId, choices)) return fail('Invalid selection.');
+      const result = await grants.update(netId, choices, data.version);
+      if (result === 'stale')
+        return fail('Permissions changed. Restart the request.', 409);
+      if (result === 'invalid') return fail('Invalid selection.');
       const back = new URL(fields.redirect_uri);
       back.searchParams.set('state', fields.state);
-      const grant = grants.current(fields.app, netId);
+      const grant = await grants.current(fields.app, netId);
       const scopes = fields.scope
         .split(' ')
         .filter((s) => grant?.scopes.includes(s));
       if (scopes.length)
-        back.searchParams.set('code', grants.issue(fields.app, netId, scopes));
+        back.searchParams.set(
+          'code',
+          await grants.issue(fields.app, netId, scopes),
+        );
       else back.searchParams.set('error', 'access_denied');
       return redirect(back.href);
     }
@@ -199,7 +203,7 @@ export function createWeb(
     if (path === '/api/logout')
       return Response.json(
         { ok: true },
-        { headers: { 'set-cookie': sessions.logout(req) } },
+        { headers: { 'set-cookie': await sessions.logout(req) } },
       );
     if (path !== '/api/grants') return error('NOT_FOUND', 404);
     let products: Selection[];
@@ -208,7 +212,9 @@ export function createWeb(
     } catch {
       return error('INVALID_REQUEST');
     }
-    if (!grants.update(netId, products)) return error('INVALID_SELECTION');
-    return Response.json(account());
+    const result = await grants.update(netId, products, data.version);
+    if (result === 'stale') return error('STALE_REVISION', 409);
+    if (result === 'invalid') return error('INVALID_SELECTION');
+    return Response.json(await account());
   };
 }

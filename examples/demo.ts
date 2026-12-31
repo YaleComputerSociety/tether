@@ -4,6 +4,7 @@ import {
   generateKeyPairSync,
 } from 'node:crypto';
 import { createTether } from '../src/server.ts';
+import { temporaryDatabase } from '../test/postgres.ts';
 import { createClient } from '../sdk/client.ts';
 import { identity } from './identity.ts';
 import { demoRegistry, sampleProvider } from './ecosystem.ts';
@@ -12,11 +13,13 @@ import { coursetable } from './coursetable.ts';
 import { yalies } from './yalies.ts';
 
 const netId = process.argv[2] ?? 'abc123';
-const TETHER = 'http://localhost:4000';
+const base = Number(process.env.DEMO_PORT ?? 4000);
+const at = (offset: number) => 'http://localhost:' + (base + offset);
+const TETHER = at(0);
 const clientSecret = newSecret('mock');
 const mock = identity(TETHER, clientSecret, () => netId);
-const YALIES = 'http://localhost:4002';
-const COURSETABLE = process.env.COURSETABLE_URL || 'http://localhost:4003';
+const YALIES = at(2);
+const COURSETABLE = process.env.COURSETABLE_URL || at(3);
 
 const signingKey =
   process.env.SIGNING_KEY ||
@@ -39,7 +42,7 @@ const keys = {
 const origins = {
   yalies: YALIES,
   coursetable: COURSETABLE,
-  yaleclubs: 'http://localhost:4004',
+  yaleclubs: at(4),
 };
 
 const serve = (
@@ -49,19 +52,22 @@ const serve = (
 
 serve(
   TETHER,
-  createTether({
-    publicUrl: TETHER,
-    yaliesUrl: YALIES,
-    clientSecret,
-    signingKey,
-    dbPath: ':memory:',
-    registry: demoRegistry(origins, keys),
-  }),
+  (
+    await createTether({
+      publicUrl: TETHER,
+      yaliesUrl: YALIES,
+      clientSecret,
+      signingKey,
+      databaseUrl: await temporaryDatabase(),
+      registry: demoRegistry(origins, keys),
+    })
+  ).fetch,
 );
 
 const consumer = yalies(
   createClient({ tetherUrl: TETHER, appId: 'yalies', apiKey: keys.yalies }),
   netId,
+  TETHER,
 );
 const directory = sampleProvider('yalies', publicKey, netId);
 serve(YALIES, (req) => {

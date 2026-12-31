@@ -1,65 +1,36 @@
-import { allowed, catalog, products, type Registry } from './registry.ts';
+import type { SQL } from 'bun';
 import { createHash, randomBytes } from 'node:crypto';
-import { Database } from 'bun:sqlite';
+import { lock } from './database.ts';
+import { allowed, catalog, products, type Registry } from './registry.ts';
 
 export const random = () => randomBytes(32).toString('base64url');
 export const newSecret = (prefix: string) => prefix + '_' + random();
 export const hashSecret = (value: string) =>
   createHash('sha256').update(value).digest('hex');
 
-interface Row {
-  appId: string;
-  netId: string;
-  scope: string;
-}
 export interface Selection {
   id: string;
   enabled: boolean;
   scopes: string[];
 }
-export function openDatabase(path: string) {
-  const db = new Database(path, { create: true, strict: true });
-  db.run('PRAGMA journal_mode = WAL');
-  return db;
+// Each scope maps to the preference version that granted it. Revoking and restoring
+// a scope changes its number, so a read that spans both can tell.
+type Granted = Record<string, number>;
+interface Row {
+  app: string;
+  netId: string;
+  granted: string;
+  selections: string;
 }
 
-export function openGrants(
-  db: Database,
-  registry: Registry,
-  invalidate: (app: string, user: string, removed: string[]) => void = () => {},
-) {
-  db.exec(`CREATE TABLE IF NOT EXISTS grants (
-    appId TEXT NOT NULL,
-    netId TEXT NOT NULL,
-    scope TEXT NOT NULL,
-    hash TEXT NOT NULL UNIQUE,
-    redeemed INTEGER NOT NULL,
-    expiresAt INTEGER NOT NULL,
-    PRIMARY KEY (appId, netId)
-  );
-  CREATE TABLE IF NOT EXISTS decisions(netId TEXT,appId TEXT,version INTEGER NOT NULL,PRIMARY KEY(netId,appId));
-  CREATE TABLE IF NOT EXISTS codes(hash TEXT PRIMARY KEY,appId TEXT,netId TEXT,scope TEXT,expires INTEGER);
-  CREATE INDEX IF NOT EXISTS codes_expiry ON codes(expires);
-  CREATE INDEX IF NOT EXISTS codes_user ON codes(netId,appId);
-  CREATE TABLE IF NOT EXISTS preferences(netId TEXT PRIMARY KEY, selections TEXT NOT NULL, version INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS deliveries(id INTEGER PRIMARY KEY AUTOINCREMENT,appId TEXT,netId TEXT,UNIQUE(appId,netId));
-  CREATE INDEX IF NOT EXISTS delivery_page ON deliveries(appId,id);
-  INSERT OR IGNORE INTO decisions SELECT netId,appId,1 FROM grants WHERE NOT EXISTS (SELECT 1 FROM preferences WHERE preferences.netId=grants.netId);`);
-  function preferences(user: string) {
-    const row = db
-      .query<{ selections: string; version: number }, [string]>(
-        'SELECT selections,version FROM preferences WHERE netId=?',
-      )
-      .get(user);
-    const legacy =
-      !row &&
-      !!db.query('SELECT 1 FROM decisions WHERE netId=? LIMIT 1').get(user);
+export function openGrants(sql: SQL, registry: Registry) {
+  async function preferences(user: string, db = sql) {
+    const [row] = await db<
+      { selections: string; version: number }[]
+    >`SELECT selections, version FROM preferences WHERE net_id = ${user}`;
     return {
       version: row?.version ?? 0,
-      legacy,
-      selections: row
-        ? (JSON.parse(row.selections) as Selection[])
-        : ([] as Selection[]),
+      selections: row ? (JSON.parse(row.selections) as Selection[]) : [],
     };
   }
   function permitted(app: string, scope: string, choices: Selection[]) {
@@ -79,32 +50,32 @@ export function openGrants(
       )
     );
   }
-  // The derived snapshot also caps permissions when a developer adds an allowlist edge.
-  function resolve(row: Row | null) {
-    if (!row) return null;
-    const { selections } = preferences(row.netId);
-    const scopes = row.scope
-      .split(' ')
-      .filter((s) => permitted(row.appId, s, selections));
+  // The saved snapshot also caps permissions when a developer adds an allowlist edge.
+  function resolve(row?: Row) {
+    if (!row?.granted) return null;
+    const granted = JSON.parse(row.granted) as Granted;
+    const choices = JSON.parse(row.selections) as Selection[];
+    const scopes = Object.keys(granted).filter((s) =>
+      permitted(row.app, s, choices),
+    );
     return scopes.length
-      ? { appId: row.appId, netId: row.netId, scopes }
+      ? { appId: row.app, netId: row.netId, scopes, granted }
       : null;
   }
-  function current(app: string, user: string) {
-    return resolve(
-      db
-        .query<Row, [string, string, number]>(
-          'SELECT appId,netId,scope FROM grants WHERE appId=? AND netId=? AND redeemed=1 AND expiresAt>?',
-        )
-        .get(app, user, Date.now()),
-    );
+  async function current(app: string, user: string, db = sql) {
+    const [row] = await db<
+      Row[]
+    >`SELECT g.app, g.net_id AS "netId", g.scopes AS granted, p.selections
+      FROM grants g JOIN preferences p ON p.net_id = g.net_id
+      WHERE g.app = ${app} AND g.net_id = ${user}`;
+    return resolve(row);
   }
-  const update = db.transaction((user: string, choices: Selection[]) => {
-    const { items, routes } = catalog(registry);
-    if (
-      !Array.isArray(choices) ||
-      choices.length !== items.length ||
-      !items.every((item) => {
+  function valid(choices: Selection[]) {
+    const { items } = catalog(registry);
+    return (
+      Array.isArray(choices) &&
+      choices.length === items.length &&
+      items.every((item) => {
         const p = choices.find((c) => c?.id === item.id);
         return (
           p &&
@@ -117,77 +88,63 @@ export function openGrants(
           )
         );
       })
-    )
-      return false;
+    );
+  }
+  // Pass the version the student was shown to reject a save made from a stale page.
+  async function update(user: string, choices: Selection[], shown?: number) {
+    if (!valid(choices)) return 'invalid';
+    const { routes } = catalog(registry);
     const clean = choices.map(({ id, enabled, scopes }) => ({
       id,
       enabled,
       scopes,
     }));
-    const old = preferences(user);
-    db.query(
-      'INSERT INTO preferences VALUES(?,?,1) ON CONFLICT(netId) DO UPDATE SET selections=excluded.selections,version=version+1',
-    ).run(user, JSON.stringify(clean));
+    return sql.begin(async (tx) => {
+      await lock.student(tx, user);
+      const old = await preferences(user, tx);
+      if (shown !== undefined && shown !== old.version) return 'stale';
+      const version = old.version + 1;
+      const selections = JSON.stringify(clean);
+      await tx`INSERT INTO preferences(net_id, selections, version)
+        VALUES(${user}, ${selections}, ${version})
+        ON CONFLICT(net_id) DO UPDATE SET selections = EXCLUDED.selections, version = EXCLUDED.version`;
 
-    const prior = db
-      .query<Row, [string]>(
-        'SELECT appId,netId,scope FROM grants WHERE netId=?',
-      )
-      .all(user);
-    for (const app of new Set([
-      ...Object.keys(routes),
-      ...prior.map((r) => r.appId),
-    ])) {
-      const scopes = (routes[app] ?? [])
-        .filter((s) => permitted(app, s, clean))
-        .sort();
-      const previous = prior.find((r) => r.appId === app);
-      if (!previous && !scopes.length) continue;
-      const scope = scopes.join(' ');
-      if (old.version && previous?.scope === scope && scopes.length) continue;
-      db.query('DELETE FROM codes WHERE netId=? AND appId=?').run(user, app);
-      const removed = previous?.scope
-        .split(' ')
-        .filter((s) => !scopes.includes(s));
-      if (removed?.length) invalidate(app, user, removed);
-      if (!scopes.length) {
-        db.query('DELETE FROM grants WHERE appId=? AND netId=?').run(app, user);
-        db.query('DELETE FROM deliveries WHERE appId=? AND netId=?').run(
-          app,
-          user,
+      const rows = await tx<
+        { app: string; scopes: string }[]
+      >`SELECT app, scopes FROM grants WHERE net_id = ${user}`;
+      const prior = new Map(
+        rows.map((r) => [r.app, JSON.parse(r.scopes) as Granted]),
+      );
+      for (const app of new Set([...Object.keys(routes), ...prior.keys()])) {
+        const before = prior.get(app);
+        const scopes = (routes[app] ?? [])
+          .filter((s) => permitted(app, s, clean))
+          .sort();
+        const granted = JSON.stringify(
+          Object.fromEntries(scopes.map((s) => [s, before?.[s] ?? version])),
         );
-      } else if (old.version && previous) {
-        db.query('UPDATE grants SET scope=? WHERE appId=? AND netId=?').run(
-          scope,
-          app,
-          user,
-        );
-      } else {
-        // Do not carry directional credentials into an ecosystem approval.
-        db.query('INSERT OR REPLACE INTO grants VALUES(?,?,?,?,1,?)').run(
-          app,
-          user,
-          scope,
-          hashSecret(random()),
-          Number.MAX_SAFE_INTEGER,
-        );
-        db.query(
-          'INSERT OR REPLACE INTO deliveries(appId,netId) VALUES(?,?)',
-        ).run(app, user);
+        if (scopes.length && granted === JSON.stringify(before)) continue;
+        if (!before && !scopes.length) continue;
+        await tx`DELETE FROM codes WHERE net_id = ${user} AND app = ${app}`;
+        if (!scopes.length) {
+          await tx`DELETE FROM grants WHERE app = ${app} AND net_id = ${user}`;
+          await tx`DELETE FROM deliveries WHERE app = ${app} AND net_id = ${user}`;
+        } else if (before) {
+          await tx`UPDATE grants SET scopes = ${granted} WHERE app = ${app} AND net_id = ${user}`;
+        } else {
+          await tx`INSERT INTO grants(app, net_id, scopes, token_hash)
+            VALUES(${app}, ${user}, ${granted}, ${hashSecret(random())})`;
+          await lock.deliveries(tx);
+          await tx`INSERT INTO deliveries(app, net_id) VALUES(${app}, ${user})`;
+        }
       }
-    }
-    return true;
-  });
-  function issue(app: string, user: string, scopes: string[]) {
+      return 'saved';
+    });
+  }
+  async function issue(app: string, user: string, scopes: string[], db = sql) {
     const code = newSecret('code');
-    db.query('DELETE FROM codes WHERE expires<=?').run(Date.now());
-    db.query('INSERT INTO codes VALUES(?,?,?,?,?)').run(
-      hashSecret(code),
-      app,
-      user,
-      scopes.join(' '),
-      Date.now() + 60000,
-    );
+    await db`INSERT INTO codes(hash, app, net_id, scopes, expires)
+      VALUES(${hashSecret(code)}, ${app}, ${user}, ${scopes.join(' ')}, ${Date.now() + 60000})`;
     return code;
   }
 
@@ -197,48 +154,59 @@ export function openGrants(
     update,
     issue,
     // No subject selector. Each backend consumes only its approved delivery stream.
-    deliveries: db.transaction((app: string, after: number) => {
-      const rows = db
-        .query<{ id: number; netId: string }, [string, number]>(
-          'SELECT id,netId FROM deliveries WHERE appId=? AND id>? ORDER BY id LIMIT 20',
-        )
-        .all(app, after);
-      const codes = rows.flatMap(({ id, netId }) => {
-        const grant = current(app, netId);
-        return grant ? [{ id, code: issue(app, netId, grant.scopes) }] : [];
+    deliveries: (app: string, after: number) =>
+      sql.begin(async (tx) => {
+        await tx`DELETE FROM codes WHERE expires <= ${Date.now()}`;
+        const rows = await tx<
+          (Row & { id: number })[]
+        >`SELECT d.id, d.app, d.net_id AS "netId", g.scopes AS granted, p.selections
+          FROM deliveries d
+          LEFT JOIN grants g ON g.app = d.app AND g.net_id = d.net_id
+          LEFT JOIN preferences p ON p.net_id = d.net_id
+          WHERE d.app = ${app} AND d.id > ${after} ORDER BY d.id LIMIT 20`;
+        const codes = [];
+        for (const row of rows) {
+          const grant = resolve(row);
+          if (grant)
+            codes.push({
+              id: row.id,
+              code: await issue(app, row.netId, grant.scopes, tx),
+            });
+        }
+        return {
+          codes,
+          next: rows.at(-1)?.id ?? after,
+          more: rows.length === 20,
+        };
+      }),
+    async redeem(app: string, code: string) {
+      const hash = hashSecret(code);
+      const [owner] = await sql<
+        { netId: string }[]
+      >`SELECT net_id AS "netId" FROM codes WHERE hash = ${hash}`;
+      if (!owner) return null;
+      return sql.begin(async (tx) => {
+        await lock.student(tx, owner.netId);
+        const [row] = await tx<
+          { scopes: string }[]
+        >`DELETE FROM codes WHERE hash = ${hash} AND app = ${app} AND expires > ${Date.now()} RETURNING scopes`;
+        const grant = row && (await current(app, owner.netId, tx));
+        const scopes = row?.scopes.split(' ') ?? [];
+        if (!grant || !scopes.every((s) => grant.scopes.includes(s)))
+          return null;
+        const token = newSecret('user');
+        await tx`UPDATE grants SET token_hash = ${hashSecret(token)}
+          WHERE app = ${app} AND net_id = ${owner.netId}`;
+        return { token, netId: owner.netId, scopes };
       });
-      return {
-        codes,
-        next: rows.at(-1)?.id ?? after,
-        more: rows.length === 20,
-      };
-    }),
-    redeem: db.transaction((app: string, code: string) => {
-      const row = db
-        .query<Row, [string, string, number]>(
-          'DELETE FROM codes WHERE hash=? AND appId=? AND expires>? RETURNING appId,netId,scope',
-        )
-        .get(hashSecret(code), app, Date.now());
-      if (!row) return null;
-      const grant = current(app, row.netId);
-      const scopes = row.scope.split(' ');
-      if (!grant || !scopes.every((s) => grant.scopes.includes(s))) return null;
-      const token = newSecret('user');
-      db.query('UPDATE grants SET hash=? WHERE appId=? AND netId=?').run(
-        hashSecret(token),
-        app,
-        row.netId,
-      );
-      return { token, netId: row.netId, scopes };
-    }),
-    find(app: string, token: string) {
-      return resolve(
-        db
-          .query<Row, [string, string, number]>(
-            'SELECT appId,netId,scope FROM grants WHERE appId=? AND hash=? AND redeemed=1 AND expiresAt>?',
-          )
-          .get(app, hashSecret(token), Date.now()),
-      );
+    },
+    async find(app: string, token: string) {
+      const [row] = await sql<
+        Row[]
+      >`SELECT g.app, g.net_id AS "netId", g.scopes AS granted, p.selections
+        FROM grants g JOIN preferences p ON p.net_id = g.net_id
+        WHERE g.app = ${app} AND g.token_hash = ${hashSecret(token)}`;
+      return resolve(row);
     },
   };
 }

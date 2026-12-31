@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Database } from 'bun:sqlite';
+import type { SQL } from 'bun';
 import { hashSecret, random } from './grants.ts';
 import { redirect } from './html.ts';
 import { validNetId } from './registry.ts';
@@ -16,11 +16,9 @@ const loginSeconds = 660;
 export const challenge = (s: string) =>
   createHash('sha256').update(s).digest('base64url');
 export function auth(
-  db: Database,
+  sql: SQL,
   { publicUrl, yaliesUrl, clientSecret, sessionSeconds = 3600 }: AuthOptions,
 ) {
-  db.exec(`CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,netId TEXT,expires INTEGER);
- CREATE TABLE IF NOT EXISTS logins(hash TEXT PRIMARY KEY,state TEXT,verifier TEXT,destination TEXT,expires INTEGER);`);
   const secure = publicUrl.startsWith('https:');
   const prefix = secure ? '__Host-tether_' : 'tether_';
   const cookie = (name: string, value: string, seconds: number) =>
@@ -41,21 +39,19 @@ export function auth(
   }
   const callback = publicUrl + '/auth/yalies/callback';
   const limit = rateLimit(600);
-  function logout(req: Request) {
-    db.query('DELETE FROM sessions WHERE hash=?').run(key(req, 'session'));
-    db.query('DELETE FROM logins WHERE hash=?').run(key(req, 'login'));
+  async function logout(req: Request) {
+    await sql`DELETE FROM sessions WHERE hash = ${key(req, 'session')}`;
+    await sql`DELETE FROM logins WHERE hash = ${key(req, 'login')}`;
     return cookie('session', '', 0);
   }
-  function session(req: Request) {
+  async function session(req: Request) {
     const hash = key(req, 'session');
-    const row = db
-      .query<{ netId: string }, [string, number]>(
-        'SELECT netId FROM sessions WHERE hash=? AND expires>?',
-      )
-      .get(hash, Date.now());
+    const [row] = await sql<
+      { netId: string }[]
+    >`SELECT net_id AS "netId" FROM sessions WHERE hash = ${hash} AND expires > ${Date.now()}`;
     return row && { netId: row.netId, csrf: hashSecret('csrf:' + hash) };
   }
-  function start(next: string) {
+  async function start(next: string) {
     if (!limit('start'))
       return new Response('Try again in a minute.', { status: 429 });
     if (
@@ -69,15 +65,10 @@ export function auth(
     const state = random(),
       verifier = random(),
       binding = random();
-    db.query('DELETE FROM logins WHERE expires<=?').run(Date.now());
-    db.query('DELETE FROM sessions WHERE expires<=?').run(Date.now());
-    db.query('INSERT INTO logins VALUES(?,?,?,?,?)').run(
-      hashSecret(binding),
-      state,
-      verifier,
-      next,
-      Date.now() + loginSeconds * 1000,
-    );
+    await sql`DELETE FROM logins WHERE expires <= ${Date.now()}`;
+    await sql`DELETE FROM sessions WHERE expires <= ${Date.now()}`;
+    await sql`INSERT INTO logins(hash, state, verifier, destination, expires)
+      VALUES(${hashSecret(binding)}, ${state}, ${verifier}, ${next}, ${Date.now() + loginSeconds * 1000})`;
     const query = new URLSearchParams({
       client_id: 'tether',
       state,
@@ -93,14 +84,9 @@ export function auth(
     if (!limit('callback')) return null;
     const state = p.get('state');
     if (!state || p.getAll('state').length !== 1) return null;
-    const tx = db
-      .query<
-        { verifier: string; destination: string },
-        [string, string, number]
-      >(
-        'DELETE FROM logins WHERE hash=? AND state=? AND expires>? RETURNING verifier,destination',
-      )
-      .get(key(req, 'login'), state, Date.now());
+    const [tx] = await sql<{ verifier: string; destination: string }[]>`
+      DELETE FROM logins WHERE hash = ${key(req, 'login')} AND state = ${state}
+        AND expires > ${Date.now()} RETURNING verifier, destination`;
     const code = p.get('code');
     if (!tx || !code || p.size !== 2 || code.length > 2048 || /\s/.test(code))
       return null;
@@ -129,13 +115,10 @@ export function auth(
         return null;
       const { netId } = (await res.json()) as { netId: unknown };
       if (!validNetId(netId)) return null;
-      logout(req);
+      await logout(req);
       const id = random();
-      db.query('INSERT INTO sessions VALUES(?,?,?)').run(
-        hashSecret(id),
-        netId,
-        Date.now() + sessionSeconds * 1000,
-      );
+      await sql`INSERT INTO sessions(hash, net_id, expires)
+        VALUES(${hashSecret(id)}, ${netId}, ${Date.now() + sessionSeconds * 1000})`;
       const response = redirect(tx.destination, {
         'set-cookie': cookie('session', id, sessionSeconds),
       });

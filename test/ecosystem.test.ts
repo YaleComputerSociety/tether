@@ -3,10 +3,12 @@ import { generateKeyPairSync } from 'node:crypto';
 import { demoRegistry, sampleProvider } from '../examples/ecosystem.ts';
 import { catalog, products } from '../src/registry.ts';
 import { signAssertion } from '../sdk/assertion.ts';
-import { openDatabase, openGrants } from '../src/grants.ts';
+import { openDatabase } from '../src/database.ts';
+import { openGrants } from '../src/grants.ts';
+import { temporaryDatabase } from './postgres.ts';
 import { accountHeader } from '../src/account.ts';
 
-test('nine products, seven grouped choices and three signed demo providers', () => {
+test('eight products, six grouped choices and three signed demo providers', () => {
   const origins = {
     yalies: 'http://localhost:4002',
     coursetable: 'http://localhost:4003',
@@ -61,8 +63,8 @@ test('nine products, seven grouped choices and three signed demo providers', () 
   }
 });
 
-test('all is stored per product and grants only eligible routes until the next save', () => {
-  const db = openDatabase(':memory:');
+test('all is stored per product and grants only eligible routes until the next save', async () => {
+  const db = await openDatabase(await temporaryDatabase());
   const reg = demoRegistry(
     {
       yalies: 'https://example.org',
@@ -77,39 +79,40 @@ test('all is stored per product and grants only eligible routes until the next s
     scopes: p.endpoints.map((e) => e.scope),
   }));
   const grants = openGrants(db, reg);
-  expect(grants.update('abc123', choices)).toBeTrue();
+  expect(await grants.update('abc123', choices)).toBe('saved');
   expect(
-    grants.preferences('abc123').selections.find((p) => p.id === 'yaleclubs')
-      ?.scopes,
+    (await grants.preferences('abc123')).selections.find(
+      (p) => p.id === 'yaleclubs',
+    )?.scopes,
   ).toEqual(['all']);
-  expect(grants.current('yalies', 'abc123')?.scopes).toContain(
+  expect((await grants.current('yalies', 'abc123'))?.scopes).toContain(
     'yaleclubs/following',
   );
-  expect(grants.current('coursetable', 'abc123')?.scopes).toContain(
+  expect((await grants.current('coursetable', 'abc123'))?.scopes).toContain(
     'yaleclubs/leaderships',
   );
-  expect(grants.current('majoraudit', 'abc123')).toBeNull();
+  expect(await grants.current('majoraudit', 'abc123')).toBeNull();
   reg.endpoints['yaleclubs/new'] = {
     path: '/new',
     user: true,
     description: 'New',
   };
   reg.apps.yalies!.endpoints.push('yaleclubs/new');
-  expect(grants.current('yalies', 'abc123')?.scopes).not.toContain(
+  expect((await grants.current('yalies', 'abc123'))?.scopes).not.toContain(
     'yaleclubs/new',
   );
   choices.find((p) => p.id === 'yaleclubs')!.scopes = [];
-  grants.update('abc123', choices);
+  await grants.update('abc123', choices);
   for (const app of ['yalies', 'coursetable'])
     expect(
-      grants
-        .current(app, 'abc123')
-        ?.scopes.some((s) => s.startsWith('yaleclubs/')),
+      (await grants.current(app, 'abc123'))?.scopes.some((s) =>
+        s.startsWith('yaleclubs/'),
+      ),
     ).toBeFalse();
-  expect(grants.current('yaleclubs', 'abc123')?.scopes).toContain(
+  expect((await grants.current('yaleclubs', 'abc123'))?.scopes).toContain(
     'coursetable/friends',
   );
-  db.close();
+  await db.close();
 });
 
 test('Yalemoji key stays on the lookup request and mismatched subjects are rejected', async () => {

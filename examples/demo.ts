@@ -5,15 +5,16 @@ import {
 } from 'node:crypto';
 import { createTether } from '../src/server.ts';
 import { createClient } from '../sdk/client.ts';
-import { redirect } from '../src/html.ts';
-import { endpoints } from '../src/registry.ts';
-import { hashSecret, newSecret } from '../src/grants.ts';
+import { identity } from './identity.ts';
+import { demoRegistry, sampleProvider } from './ecosystem.ts';
+import { newSecret } from '../src/grants.ts';
 import { coursetable } from './coursetable.ts';
 import { yalies } from './yalies.ts';
 
 const netId = process.argv[2] ?? 'abc123';
 const TETHER = 'http://localhost:4000';
-const CAS = process.env.CAS_URL || 'http://localhost:4001';
+const clientSecret = newSecret('mock');
+const mock = identity(TETHER, clientSecret, () => netId);
 const YALIES = 'http://localhost:4002';
 const COURSETABLE = process.env.COURSETABLE_URL || 'http://localhost:4003';
 
@@ -30,8 +31,16 @@ const publicKey = createPublicKey(
   }),
 );
 
-const apiKey = newSecret('tether');
-const redirectUri = `${YALIES}/callback`;
+const keys = {
+  yalies: newSecret('tether'),
+  coursetable: newSecret('tether'),
+  yaleclubs: newSecret('tether'),
+};
+const origins = {
+  yalies: YALIES,
+  coursetable: COURSETABLE,
+  yaleclubs: 'http://localhost:4004',
+};
 
 const serve = (
   url: string,
@@ -42,53 +51,29 @@ serve(
   TETHER,
   createTether({
     publicUrl: TETHER,
-    casUrl: CAS,
+    yaliesUrl: YALIES,
+    clientSecret,
     signingKey,
     dbPath: ':memory:',
-    registry: {
-      providers: { coursetable: COURSETABLE },
-      endpoints,
-      apps: {
-        yalies: {
-          name: 'Yalies',
-          keyHash: hashSecret(apiKey),
-          redirectUri,
-          endpoints: ['coursetable/friends'],
-        },
-      },
-    },
+    registry: demoRegistry(origins, keys),
   }),
 );
 
-serve(
-  YALIES,
-  yalies(
-    createClient({
-      tetherUrl: TETHER,
-      appId: 'yalies',
-      apiKey,
-      redirectUri,
-    }),
-  ),
+const consumer = yalies(
+  createClient({ tetherUrl: TETHER, appId: 'yalies', apiKey: keys.yalies }),
+  netId,
 );
-
-if (!process.env.CAS_URL)
-  serve(CAS, (req) => {
-    const url = new URL(req.url);
-    if (url.pathname !== '/login')
-      return new Response(`<cas:user>${netId}</cas:user>`);
-    const service = new URL(url.searchParams.get('service')!);
-    service.searchParams.set('ticket', 'demo');
-    return redirect(service.href);
-  });
-
+const directory = sampleProvider('yalies', publicKey, netId);
+serve(YALIES, (req) => {
+  const path = new URL(req.url).pathname;
+  if (path.startsWith('/v3/tether/')) return mock(req);
+  if (path === '/api/tether/profile') return directory(req);
+  if (path.startsWith('/sample/')) return directory(req);
+  return consumer(req);
+});
+serve(origins.yaleclubs, sampleProvider('yaleclubs', publicKey, netId));
 if (!process.env.COURSETABLE_URL) serve(COURSETABLE, coursetable(publicKey));
-
-console.log(
-  process.env.CAS_URL
-    ? `Open ${YALIES}`
-    : `Open ${YALIES} (no real sign-in, you are ${netId})`,
-);
+console.log('Local demo at ' + TETHER + ' and ' + YALIES);
 if (process.env.COURSETABLE_URL)
   console.log(
     `Start CourseTable with TETHER_PUBLIC_KEY=${publicKey.export({ format: 'der', type: 'spki' }).toString('base64')}`,

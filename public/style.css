@@ -1,0 +1,321 @@
+:root {
+  color-scheme: light;
+  --muted: #6f747c;
+  --line: #dce2e9;
+  --accent: #1d72d8;
+  --accent-hover: #175db2;
+  --grey: #3d4147;
+  --hover: #f5f8fb;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: white;
+  color: var(--grey);
+  font:
+    15px/1.5 system-ui,
+    sans-serif;
+}
+header {
+  border-bottom: 1px solid var(--line);
+}
+.bar,
+.brand,
+.row,
+.row button,
+label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.bar {
+  max-width: 1440px;
+  min-height: 54px;
+  margin: auto;
+  padding: 0 1rem;
+}
+.brand {
+  margin-right: auto;
+  gap: 7px;
+  font-size: 22px;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-weight: 300;
+  color: var(--grey);
+  text-decoration: none;
+}
+#fullname {
+  font-size: 14px;
+  font-weight: 300;
+  letter-spacing: -0.02em;
+  color: var(--grey);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+#account {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  overflow: hidden;
+  background: #e6eff8;
+  border-radius: 9px;
+}
+#account:has(.initials:not([hidden])),
+.identity {
+  background: var(--grey);
+}
+.initials {
+  color: white;
+  font-weight: 700;
+  line-height: 1;
+}
+.identity .initials {
+  font-size: 2.2rem;
+}
+.brand .links {
+  stroke: var(--accent);
+}
+.account {
+  position: relative;
+  flex: none;
+}
+#account-menu {
+  position: absolute;
+  top: calc(100% + 9px);
+  right: 0;
+  z-index: 1;
+  width: 220px;
+  overflow: hidden;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 16%);
+}
+.identity {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 0.65rem;
+  min-height: 108px;
+  overflow: hidden;
+}
+/* The backdrop SVG stretches, so give it a square box centred on the banner. */
+.identity .backdrop {
+  position: absolute;
+  z-index: -1;
+  top: 50%;
+  left: 0;
+  width: 100%;
+  aspect-ratio: 1;
+  transform: translateY(-50%);
+  border-radius: 0;
+}
+.identity .create {
+  padding: 0.4rem 0.85rem;
+  border: 1px solid white;
+  border-radius: 999px;
+  background: white;
+  color: var(--grey);
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+}
+.identity .create:hover,
+.identity .create:focus-visible {
+  background: transparent;
+  color: white;
+}
+/* Initials mean no Yalemoji: offer to make one instead of editing. */
+.initials[hidden] ~ .create,
+.initials:not([hidden]) ~ .edit {
+  display: none;
+}
+.identity .edit {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 40%));
+}
+#logout {
+  width: 100%;
+  padding: 0.7rem 1.25rem;
+  font-weight: 500;
+  text-align: left;
+}
+#logout:hover {
+  background: var(--hover);
+}
+#logout:focus-visible {
+  outline-offset: -2px;
+}
+main {
+  width: min(100% - 2rem, 36rem);
+  margin: auto;
+}
+main {
+  padding: clamp(1.5rem, 4vw, 2.75rem) 0 1.25rem;
+}
+h1 {
+  color: var(--grey);
+  font-size: clamp(1.35rem, 4vw, 1.65rem);
+  line-height: 1.25;
+  letter-spacing: -0.035em;
+  margin: 0;
+}
+p {
+  color: var(--muted);
+}
+.intro {
+  margin: 0.45rem 0 1.1rem;
+}
+.products {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+}
+label + section,
+section + section {
+  border-top: 1px solid var(--line);
+}
+.row {
+  min-height: 46px;
+  padding: 0 14px;
+  gap: 12px;
+}
+.row:hover,
+label:hover {
+  background: var(--hover);
+}
+img {
+  object-fit: contain;
+  border-radius: 4px;
+}
+button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  padding: 0;
+}
+.row button {
+  flex: 1;
+  min-height: 45px;
+  font-weight: 600;
+  text-align: left;
+}
+.all {
+  font-size: inherit;
+  font-weight: 600;
+}
+.row svg {
+  margin-left: auto;
+  color: var(--muted);
+}
+.row button[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+fieldset:disabled {
+  color: var(--muted);
+}
+input:disabled,
+fieldset:disabled label {
+  cursor: default;
+}
+fieldset {
+  margin: 0;
+  padding: 0 14px 7px 44px;
+  min-width: 0;
+  border: 0;
+}
+label {
+  min-height: 34px;
+  cursor: pointer;
+  font-size: 14px;
+}
+input {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+a {
+  color: var(--accent);
+  text-underline-offset: 3px;
+}
+.primary {
+  background: var(--accent);
+  color: white;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 0.72rem 1rem;
+  border-radius: 6px;
+}
+.primary:hover {
+  background: var(--accent-hover);
+}
+/* The success page centres a checkmark above its heading. */
+main:has(.done) {
+  display: grid;
+  justify-items: center;
+  gap: 1rem;
+  padding-top: clamp(3rem, 14vh, 8rem);
+  text-align: center;
+}
+.done {
+  order: -1;
+}
+.done circle {
+  fill: var(--accent);
+}
+.done path {
+  stroke: white;
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.again {
+  font-size: 14px;
+}
+.actions {
+  margin-top: 1rem;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.row button:focus-visible {
+  outline-offset: -2px;
+}
+#error {
+  color: #963531;
+}
+p:empty {
+  display: none;
+}
+@media (max-width: 420px) {
+  .bar {
+    gap: 8px;
+  }
+  .brand {
+    font-size: 20px;
+  }
+  #fullname {
+    font-size: 12px;
+  }
+  .primary {
+    width: 100%;
+  }
+}

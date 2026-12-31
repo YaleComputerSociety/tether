@@ -1,40 +1,45 @@
-import { randomUUID } from 'node:crypto';
 import type { createClient } from '../sdk/client.ts';
 import { html, page } from '../src/html.ts';
 
-interface Friends {
-  friends: { netId: string; name: string | null }[];
-}
-
-export function yalies(tether: ReturnType<typeof createClient>) {
-  const states = new Set<string>();
-
-  return async (req: Request): Promise<Response> => {
-    const url = new URL(req.url);
-
-    if (url.pathname === '/') {
-      const state = randomUUID();
-      states.add(state);
-      const connect = tether.authorizeUrl(['coursetable/friends'], state);
-      return page('Yalies', html`<p><a href="${connect}">Connect</a></p>`);
+// Single-student mock. A production backend persists tokens and its cursor together.
+export function yalies(
+  client: ReturnType<typeof createClient>,
+  student: string,
+) {
+  let cursor = 0;
+  let token: string | undefined;
+  return async (req: Request) => {
+    if (new URL(req.url).pathname !== '/')
+      return new Response(null, { status: 404 });
+    const batch = await client.connections(cursor);
+    for (const delivery of batch.codes) {
+      const result = await client.redeem(delivery.code);
+      if (result.netId === student) token = result.token;
+      cursor = delivery.id;
     }
-
-    const known = states.delete(url.searchParams.get('state') ?? '');
-    if (url.pathname !== '/callback' || !known)
-      return page('Not found', html`<p><a href="/">Start again</a></p>`, 404);
-
-    const code = url.searchParams.get('code');
-    if (!code)
-      return page('Yalies', html`<p>Not connected. <a href="/">Back</a></p>`);
-
-    const { token } = await tether.redeem(code);
-    const { friends } = await tether.get<Friends>('coursetable/friends', token);
-    return page(
-      'Your CourseTable friends',
-      html`<ul>
-          ${friends.map((f) => html`<li>${f.name ?? f.netId}</li>`)}
-        </ul>
-        <p><a href="/">Back</a></p>`,
-    );
+    const manage = html`<a href="http://localhost:4000/"
+      >Manage connections</a
+    >`;
+    if (token) {
+      try {
+        const { friends } = await client.get<{
+          friends: { netId: string; name: string | null }[];
+        }>('coursetable/friends', token);
+        return page(
+          'Your CourseTable friends',
+          html`<ul>
+              ${friends.map((f) => html`<li>${f.name ?? f.netId}</li>`)}
+            </ul>
+            ${manage}`,
+        );
+      } catch {
+        return page(
+          'Yalies',
+          html`<p>Friends unavailable.</p>
+            ${manage}`,
+        );
+      }
+    }
+    return page('Yalies', manage);
   };
 }

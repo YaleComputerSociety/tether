@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build": "bun build src/server.ts --target=bun --outdir=dist",
     "start": "bun src/server.ts",
+    "start:prod": "NODE_ENV=production bun dist/server.js",
     "demo": "bun examples/demo.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",

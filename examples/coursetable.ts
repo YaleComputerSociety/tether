@@ -16,6 +16,11 @@ export function coursetable(publicKey: KeyObject) {
       { aud: 'coursetable', path: pathname + search },
     );
     if (!claims?.sub) return new Response(null, { status: 401 });
+    if (
+      pathname === '/api/tether/worksheet' ||
+      pathname === '/api/tether/wishlist'
+    )
+      return Response.json([]);
     if (pathname !== '/api/tether/friends')
       return new Response(null, { status: 404 });
     return Response.json({ friends });
